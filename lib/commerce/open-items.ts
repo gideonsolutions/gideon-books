@@ -12,7 +12,7 @@
 import { and, eq, inArray, lte, sql } from "drizzle-orm";
 import type { DbOrTx, Tx } from "@/lib/db/client";
 import { journalEntries, journalLines } from "@/lib/db/schema/ledger";
-import { documents, payments, type DocumentKind, type PaymentKind } from "@/lib/db/schema/commerce";
+import { documentLines, documents, payments, type DocumentKind, type PaymentKind } from "@/lib/db/schema/commerce";
 import { NotFoundError } from "@/lib/errors";
 import { Decimal } from "@/lib/money/decimal";
 
@@ -171,6 +171,9 @@ export interface OpenItemRow {
   total: string;
   openTxn: string;
   openBase: string;
+  /** Distinct project IDs on the document lines. Payments have no lines. */
+  projectIds: string[];
+  hasUnassignedLines: boolean;
   nature: "debit" | "credit";
 }
 
@@ -199,7 +202,26 @@ export async function openItemsForContact(db: DbOrTx | Tx, orgId: string, side: 
   `);
   const docIds = res.rows.filter((r) => r.open_item_type === "document").map((r) => r.open_item_id);
   const payIds = res.rows.filter((r) => r.open_item_type === "payment").map((r) => r.open_item_id);
-  const docs = docIds.length ? await db.select().from(documents).where(and(eq(documents.orgId, orgId), inArray(documents.id, docIds))) : [];
+  // Collect projects separately from the ledger sums so multiple lines never multiply a balance.
+  const docs = docIds.length
+    ? await db
+        .select({
+          id: documents.id,
+          kind: documents.kind,
+          number: documents.number,
+          reference: documents.reference,
+          issueDate: documents.issueDate,
+          dueDate: documents.dueDate,
+          currency: documents.currency,
+          total: documents.total,
+          projectIds: sql<string[]>`array_remove(array_agg(distinct ${documentLines.projectId} order by ${documentLines.projectId}), null)`,
+          hasUnassignedLines: sql<boolean>`bool_or(${documentLines.id} is not null and ${documentLines.projectId} is null)`,
+        })
+        .from(documents)
+        .leftJoin(documentLines, and(eq(documentLines.orgId, documents.orgId), eq(documentLines.documentId, documents.id)))
+        .where(and(eq(documents.orgId, orgId), inArray(documents.id, docIds)))
+        .groupBy(documents.id)
+    : [];
   const pays = payIds.length ? await db.select().from(payments).where(and(eq(payments.orgId, orgId), inArray(payments.id, payIds))) : [];
   const out: OpenItemRow[] = [];
   for (const r of res.rows) {
@@ -216,6 +238,8 @@ export async function openItemsForContact(db: DbOrTx | Tx, orgId: string, side: 
         dueDate: d.dueDate,
         currency: d.currency,
         total: d.total,
+        projectIds: d.projectIds,
+        hasUnassignedLines: d.hasUnassignedLines,
         openTxn: (n.nature === "debit" ? Decimal.from(r.txn) : Decimal.from(r.txn).neg()).toString(),
         openBase: (n.nature === "debit" ? Decimal.from(r.base) : Decimal.from(r.base).neg()).toString(),
         nature: n.nature,
@@ -233,6 +257,8 @@ export async function openItemsForContact(db: DbOrTx | Tx, orgId: string, side: 
         dueDate: null,
         currency: p.currency,
         total: p.amount,
+        projectIds: [],
+        hasUnassignedLines: false,
         openTxn: (n.nature === "debit" ? Decimal.from(r.txn) : Decimal.from(r.txn).neg()).toString(),
         openBase: (n.nature === "debit" ? Decimal.from(r.base) : Decimal.from(r.base).neg()).toString(),
         nature: n.nature,

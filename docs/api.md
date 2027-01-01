@@ -42,3 +42,15 @@ slug or id; a token for another organization is refused with 403.
 | Identity | `GET /api/v1/me` |
 
 Recording a payment through the API records it; it never moves money.
+
+## Projects on open items
+
+`GET /open-items?contact_id=…&side=receivables` (or `side=payables`) returns
+`{ data: [...] }`. The optional `as_of` date selects balances as of that day.
+
+- `projectIds` lists the distinct project IDs on the document's lines, sorted by ID.
+- `hasUnassignedLines` is true if any line has no project. A document can have both assigned and unassigned lines.
+- Payments have no document lines and return `projectIds: []` and `hasUnassignedLines: false`. They do not inherit projects from documents they pay.
+
+Amounts cover the whole open item. The project references describe the document.
+They do not split balances among projects or change the scope of `ledger.read`.

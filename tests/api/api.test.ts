@@ -5,8 +5,11 @@ import { GET as listAccounts } from "@/app/api/v1/orgs/[org]/accounts/route";
 import { GET as listEntries, POST as postEntry } from "@/app/api/v1/orgs/[org]/journal-entries/route";
 import { POST as createDocument } from "@/app/api/v1/orgs/[org]/documents/route";
 import { POST as recordPayment } from "@/app/api/v1/orgs/[org]/payments/route";
+import { GET as listOpenItems } from "@/app/api/v1/orgs/[org]/open-items/route";
+import { createProject } from "@/lib/projects/projects";
 import { openApiDocument } from "@/lib/api/openapi";
-import { customer, setupOrg, type TestOrg } from "../helpers";
+import { customer, setupOrg, vendor, type TestOrg } from "../helpers";
+import { doc } from "../reports/helpers";
 
 let t: TestOrg;
 let ownerToken: string;
@@ -90,6 +93,60 @@ describe("REST API", () => {
     expect(Object.keys(docs.paths)).toContain("/orgs/{org}/journal-entries");
     const post = (docs.paths["/orgs/{org}/journal-entries"] as Record<string, { requestBody?: unknown }>).post;
     expect(post?.requestBody).toBeTruthy();
+  });
+});
+
+describe("open items API", () => {
+  async function items(contactId: string, side: "receivables" | "payables", asOf?: string) {
+    const query = new URLSearchParams({ contact_id: contactId, side });
+    if (asOf) query.set("as_of", asOf);
+    const res = await listOpenItems(req("GET", `/open-items?${query}`, readToken), params());
+    expect(res.status).toBe(200);
+    return (await res.json()).data;
+  }
+
+  it("lists each project once without multiplying balances or assigning projects to unapplied cash", async () => {
+    const c = await customer(t.ctx, "Project customer");
+    const a = await createProject(t.ctx, { name: "Shop", customerId: c.id, billingMethod: "time_and_materials" });
+    const b = await createProject(t.ctx, { name: "Studio", customerId: c.id, billingMethod: "time_and_materials" });
+    const inv = await doc(t.ctx, "invoice", c.id, "2026-03-01", [b.id, a.id, b.id].map((projectId) => ({ projectId, unitPrice: "30" })));
+    const pay = await recordPayment(
+      req("POST", "/payments", ownerToken, { kind: "customer_payment", contactId: c.id, paymentDate: "2026-03-18", accountId: await t.acct("1000"), amount: "50", allocations: [{ itemType: "document", itemId: inv.id, amount: "40" }] }),
+      params(),
+    );
+    expect(pay.status).toBe(201);
+
+    const invoice = { id: inv.id, projectIds: [a.id, b.id].sort(), hasUnassignedLines: false };
+    expect(await items(c.id, "receivables", "2026-03-17")).toMatchObject([{ ...invoice, openTxn: "90.0000" }]);
+    expect(await items(c.id, "receivables")).toMatchObject([
+      { ...invoice, openTxn: "50.0000", openBase: "50.0000" },
+      { type: "payment", projectIds: [], hasUnassignedLines: false, openTxn: "10.0000" },
+    ]);
+  });
+
+  it("distinguishes partly and wholly unassigned invoices for the same customer", async () => {
+    const c = await customer(t.ctx, "Partial assignments");
+    const project = await createProject(t.ctx, { name: "Office", customerId: c.id, billingMethod: "time_and_materials" });
+    const partial = await doc(t.ctx, "invoice", c.id, "2026-04-01", [{ projectId: project.id, unitPrice: "10" }, { unitPrice: "20" }]);
+    const unassigned = await doc(t.ctx, "invoice", c.id, "2026-04-02", [{ unitPrice: "30" }]);
+    expect(await items(c.id, "receivables")).toMatchObject([
+      { id: partial.id, projectIds: [project.id], hasUnassignedLines: true },
+      { id: unassigned.id, projectIds: [], hasUnassignedLines: true },
+    ]);
+  });
+
+  it("includes a bill's project only in its own organization", async () => {
+    const v = await vendor(t.ctx);
+    const project = await createProject(t.ctx, { name: "Renovation", billingMethod: "non_billable" });
+    const bill = await doc(t.ctx, "bill", v.id, "2026-05-01", [{ projectId: project.id, accountId: await t.acct("6500"), unitPrice: "80" }], { reference: "V-1" });
+    const other = await setupOrg({ name: "Other company" });
+    const { token } = await createApiToken(other.ctx, { name: "Other reader", role: "read_only" });
+    const path = `/open-items?contact_id=${v.id}&side=payables`;
+    expect((await listOpenItems(req("GET", path, token), params())).status).toBe(403);
+    const otherVendor = await vendor(other.ctx);
+    await doc(other.ctx, "bill", otherVendor.id, "2026-05-01", [{ accountId: await other.acct("6500"), unitPrice: "80" }], { reference: "V-1" });
+    expect(await items(otherVendor.id, "payables")).toEqual([]);
+    expect(await items(v.id, "payables")).toMatchObject([{ id: bill.id, projectIds: [project.id], hasUnassignedLines: false }]);
   });
 });
 
