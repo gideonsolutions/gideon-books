@@ -38,7 +38,7 @@ export default async function ReportPage({ params, searchParams }: { params: Pro
       );
     }
   }
-  const resolved = resolveParams(ctx.org, sp, def.defaultPreset ?? "year_to_date");
+  const resolved = resolveParams(ctx.org, sp, def.defaultPreset, def.dates);
   const table = await buildReport(db, ctx.org, def.key, sp);
   return (
     <>

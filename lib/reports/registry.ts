@@ -188,7 +188,7 @@ export async function dimensionNames(db: DbOrTx, orgId: string, dim: Dimension):
 export async function buildReport(db: DbOrTx, org: Org, key: string, p: Record<string, string | undefined>): Promise<ReportTable> {
   const def = reportDef(key);
   if (!def) throw new Error(`unknown report ${key}`);
-  const r = resolveParams(org, p, def.defaultPreset ?? "year_to_date");
+  const r = resolveParams(org, p, def.defaultPreset, def.dates);
   const compare = COMPARISONS.includes(p.compare as Comparison) ? (p.compare as Comparison) : "none";
   const columnsBy = DIMENSIONS.includes(p.columns as Dimension) ? (p.columns as Dimension) : null;
   switch (key) {
