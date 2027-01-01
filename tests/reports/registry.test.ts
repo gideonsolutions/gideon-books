@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { getDb } from "@/lib/db/client";
 import { recordPayment } from "@/lib/commerce/payments";
 import { createDimension } from "@/lib/ledger/dimensions";
@@ -7,7 +7,7 @@ import { buildReport, REPORTS } from "@/lib/reports/registry";
 import { profitAndLoss } from "@/lib/reports/statements";
 import { toCsv, toPdf } from "@/lib/reports/export";
 import { customer, setupOrg, stockItem, vendor, type TestOrg } from "../helpers";
-import { doc, parseCsv, pdfText } from "./helpers";
+import { amt, cell, doc, parseCsv, pdfText } from "./helpers";
 
 let t: TestOrg;
 let budgetId = "";
@@ -54,6 +54,27 @@ describe("every report", () => {
         expect(pdfText(pdf)).toContain(table.title);
       }
     }
+  });
+
+  it.each([
+    { param: "to", today: "2026-03-01" },
+    { param: "asOf", today: "2027-01-01" },
+  ])("ages receivables at the requested $param cutoff when run on $today", async ({ param, today }) => {
+    vi.setSystemTime(new Date(`${today}T12:00:00Z`));
+    try {
+      // The February 3 invoice is current and the February 10 payment has not happened yet.
+      const table = await buildReport(getDb(), t.ctx.org, "ar-aging", { [param]: "2026-02-03" });
+      expect(table.subtitle).toContain("Feb 3, 2026");
+      expect(amt(cell(table, "Total", 8))).toBe("160.00");
+      expect(amt(cell(table, "Total", 3))).toBe("160.00"); // Current
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("still normalizes reversed dates for range reports", async () => {
+    const report = (from: string, to: string) => buildReport(getDb(), t.ctx.org, "profit-and-loss", { from, to });
+    expect(await report("2026-02-28", "2026-02-01")).toEqual(await report("2026-02-01", "2026-02-28"));
   });
 
   it("neutralizes spreadsheet formulas in CSV text", async () => {

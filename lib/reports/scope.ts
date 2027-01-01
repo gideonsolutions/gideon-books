@@ -166,19 +166,26 @@ export interface ResolvedParams {
 }
 
 /** Read dates, basis and filters from search params, with the organization's defaults. */
-export function resolveParams(org: Org, p: Record<string, string | undefined>, defaultPreset: Preset = "year_to_date"): ResolvedParams {
+export function resolveParams(
+  org: Org,
+  p: Record<string, string | undefined>,
+  defaultPreset: Preset = "year_to_date",
+  dates: "range" | "asOf" = "range",
+): ResolvedParams {
   const today = todayIn(org.timezone);
   let preset: Preset = p.period && p.period in PRESET_LABELS ? (p.period as Preset) : p.from || p.to ? "custom" : defaultPreset;
   let { from, to } = presetRange(preset === "custom" ? defaultPreset : preset, today, org.fiscalYearStartMonth);
   // Dates typed into the form override a preset they no longer match.
-  const typedFrom = p.from && isIsoDate(p.from) ? p.from : null;
+  const typedFrom = dates === "range" && p.from && isIsoDate(p.from) ? p.from : null;
   const typedTo = p.to && isIsoDate(p.to) ? p.to : p.asOf && isIsoDate(p.asOf) ? p.asOf : null;
   if (preset === "custom" || (typedFrom && typedFrom !== from) || (typedTo && typedTo !== to)) {
     if (preset !== "custom" && ((typedFrom && typedFrom !== from) || (typedTo && typedTo !== to))) preset = "custom";
     if (typedFrom) from = typedFrom;
     if (typedTo) to = typedTo;
   }
-  if (from > to) [from, to] = [to, from];
+  // An as-of report has a single cutoff. Never swap it with the start of the preset.
+  if (dates === "asOf") from = to;
+  else if (from > to) [from, to] = [to, from];
   const basis: Basis = p.basis === "cash" || p.basis === "accrual" ? p.basis : org.reportingBasis;
   return { preset, from, to, basis, filters: readFilters(p), today };
 }
