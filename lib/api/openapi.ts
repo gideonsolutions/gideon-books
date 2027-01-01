@@ -46,7 +46,7 @@ export const OPERATIONS: Operation[] = [
   { method: "post", path: `${ORG}/payments`, summary: "Record a payment and apply it (never moves money)", tag: "Payments", permission: "payments.record", body: S.PaymentBody, idempotent: true },
   { method: "get", path: `${ORG}/payments/{id}`, summary: "Get a payment with its applications", tag: "Payments", permission: "org.read" },
   { method: "post", path: `${ORG}/payments/{id}/void`, summary: "Void a payment", tag: "Payments", permission: "payments.void", body: S.VoidBody, idempotent: true },
-  { method: "get", path: `${ORG}/open-items`, summary: "A contact's open receivable or payable items", tag: "Payments", permission: "ledger.read", query: { contact_id: "Contact (required)", side: "receivables|payables (required)", as_of: "As of date" } },
+  { method: "get", path: `${ORG}/open-items`, summary: "Open receivables or payables for a contact, including projectIds and hasUnassignedLines", tag: "Payments", permission: "ledger.read", query: { contact_id: "Contact (required)", side: "receivables|payables (required)", as_of: "As of date" } },
   { method: "get", path: `${ORG}/periods`, summary: "Fiscal years and periods", tag: "Periods", permission: "ledger.read" },
   { method: "post", path: `${ORG}/periods/{id}/close`, summary: "Close a period", tag: "Periods", permission: "periods.close", body: S.PeriodCloseBody },
   { method: "post", path: `${ORG}/periods/{id}/reopen`, summary: "Reopen a period (reason required)", tag: "Periods", permission: "periods.reopen", body: S.PeriodReopenBody },
