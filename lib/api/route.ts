@@ -16,6 +16,7 @@ import { membershipFor, orgBySlug } from "@/lib/orgs/orgs";
 import { requirePermission, type Ctx } from "@/lib/context";
 import type { Permission } from "@/lib/authz/permissions";
 import { AppError, ConflictError, ForbiddenError, NotFoundError, UnauthorizedError, ValidationError, isAppError } from "@/lib/errors";
+import { audit, type AuditInput } from "@/lib/audit";
 import { log } from "@/lib/log";
 
 export const SESSION_COOKIE = "gb_session";
@@ -29,13 +30,15 @@ export interface ApiArgs<B> {
   idempotencyKey: string | null;
 }
 
-export interface ApiSpec<B> {
+export interface ApiSpec<B, R = unknown> {
   permission: Permission | Permission[];
   body?: ZodType<B>;
   /** Honor an Idempotency-Key header (POST endpoints that create or post things). */
   idempotent?: boolean;
   status?: number;
-  handler: (args: ApiArgs<B>) => Promise<unknown>;
+  handler: (args: ApiArgs<B>) => Promise<R>;
+  /** Supply a more specific event in place of the default api.read. */
+  readAudit?: (args: ApiArgs<B>, result: R) => AuditInput;
 }
 
 function json(status: number, body: unknown, headers: Record<string, string> = {}) {
@@ -65,6 +68,38 @@ function sameOrigin(req: NextRequest): boolean {
   return allowed.has(origin);
 }
 
+function apiRequestId(req: NextRequest): string {
+  return req.headers.get("x-request-id")?.slice(0, 64) || randomUUID();
+}
+
+export function apiTokenContext(req: NextRequest, resolved: NonNullable<Awaited<ReturnType<typeof resolveApiToken>>>, requestId = apiRequestId(req)): Ctx {
+  return {
+    org: resolved.org,
+    orgId: resolved.org.id,
+    role: resolved.role,
+    actor: { type: "api_token", userId: resolved.user.id, label: `API token “${resolved.token.name}” (${resolved.user.email})`, tokenId: resolved.token.id },
+    source: "api",
+    requestId,
+    ip: req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? null,
+  };
+}
+
+/** Record the read before releasing the response. Omit raw queries, authorization headers and response bodies. */
+export async function auditApiRead(req: NextRequest, ctx: Ctx, response: Response, event: AuditInput = { action: "api.read" }) {
+  response.headers.set("x-request-id", ctx.requestId);
+  await audit(getDb(), ctx, {
+    ...event,
+    metadata: {
+      ...event.metadata,
+      method: req.method,
+      path: req.nextUrl.pathname,
+      status: response.status,
+      // Snapshot the public credential ID to distinguish tokens that share a name.
+      ...(ctx.actor.tokenId ? { credentialId: ctx.actor.tokenId } : {}),
+    },
+  });
+}
+
 /** Resolve who is calling and for which organization. */
 export async function authenticateApi(req: NextRequest, orgParam: string, requestId: string): Promise<Ctx> {
   const auth = req.headers.get("authorization");
@@ -73,15 +108,7 @@ export async function authenticateApi(req: NextRequest, orgParam: string, reques
     const resolved = await resolveApiToken(auth.slice(7).trim());
     if (!resolved) throw new UnauthorizedError("The API token is missing, expired or revoked.");
     if (resolved.org.slug !== orgParam && resolved.org.id !== orgParam) throw new ForbiddenError("That token is for a different organization.");
-    return {
-      org: resolved.org,
-      orgId: resolved.org.id,
-      role: resolved.role,
-      actor: { type: "api_token", userId: resolved.user.id, label: `API token “${resolved.token.name}” (${resolved.user.email})`, tokenId: resolved.token.id },
-      source: "api",
-      requestId,
-      ip: req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? null,
-    };
+    return apiTokenContext(req, resolved, requestId);
   }
   const session = await sessionFromToken(req.cookies.get(SESSION_COOKIE)?.value);
   if (!session || session.session.pendingMfa) throw new UnauthorizedError("Send an API token as `Authorization: Bearer gbk_…`.");
@@ -112,9 +139,9 @@ async function readBody(req: NextRequest): Promise<{ raw: string; parsed: unknow
   }
 }
 
-export function apiHandler<B = unknown>(spec: ApiSpec<B>) {
+export function apiHandler<B = unknown, R = unknown>(spec: ApiSpec<B, R>) {
   return async (req: NextRequest, context: { params: Promise<Record<string, string>> }): Promise<Response> => {
-    const requestId = req.headers.get("x-request-id")?.slice(0, 64) || randomUUID();
+    const requestId = apiRequestId(req);
     const started = Date.now();
     let ctx: Ctx | null = null;
     try {
@@ -168,9 +195,13 @@ export function apiHandler<B = unknown>(spec: ApiSpec<B>) {
         }
       }
 
-      const result = await spec.handler({ ctx, req, params, query, body, idempotencyKey: null });
-      if (result instanceof Response) return result;
-      return json(spec.status ?? 200, result, { "x-request-id": requestId });
+      const args = { ctx, req, params, query, body, idempotencyKey: null };
+      const result = await spec.handler(args);
+      const response = result instanceof Response ? result : json(spec.status ?? 200, result, { "x-request-id": requestId });
+      if (response.ok && (req.method === "GET" || req.method === "HEAD")) {
+        await auditApiRead(req, ctx, response, spec.readAudit?.(args, result));
+      }
+      return response;
     } catch (err) {
       if (!(err instanceof AppError) && !(err instanceof ZodError)) {
         log.warn("api request failed", { requestId, path: req.nextUrl.pathname, method: req.method, orgId: ctx?.orgId, ms: Date.now() - started });
